@@ -28,6 +28,7 @@ type Checker struct {
 
 	keepaliveAddrs  []string
 	keepalivePeriod time.Duration
+	keepaliveDone   <-chan struct{}
 
 	// Internal periodic service signals
 	stop context.CancelFunc
@@ -129,12 +130,7 @@ func (c *Checker) Start(ctx context.Context) (runError <-chan error, err error) 
 	smallCheckTimer := time.NewTimer(smallCheckPeriod)
 	const fullCheckPeriod = 5 * time.Minute
 	fullCheckTimer := time.NewTimer(fullCheckPeriod)
-	var keepaliveTicker *time.Ticker
-	var keepaliveTick <-chan time.Time // nil channel blocks forever if disabled
-	if len(c.keepaliveAddrs) > 0 {
-		keepaliveTicker = time.NewTicker(c.keepalivePeriod)
-		keepaliveTick = keepaliveTicker.C
-	}
+	c.keepaliveDone = c.startKeepalive(ctx)
 	go func() {
 		defer close(done)
 		close(ready)
@@ -143,12 +139,7 @@ func (c *Checker) Start(ctx context.Context) (runError <-chan error, err error) 
 			case <-ctx.Done():
 				fullCheckTimer.Stop()
 				smallCheckTimer.Stop()
-				if keepaliveTicker != nil {
-					keepaliveTicker.Stop()
-				}
 				return
-			case <-keepaliveTick:
-				c.keepalive(ctx)
 			case <-smallCheckTimer.C:
 				err := c.smallPeriodicCheck(ctx)
 				if err != nil {
@@ -181,10 +172,36 @@ func (c *Checker) Start(ctx context.Context) (runError <-chan error, err error) 
 func (c *Checker) Stop() error {
 	c.stop()
 	<-c.done
+	<-c.keepaliveDone
 	c.tlsDialAddrs = nil
 	c.icmpTargetIPs = nil
 	c.smallCheckType = ""
 	return nil
+}
+
+// startKeepalive starts the keepalive dials in a separate goroutine,
+// until the context is canceled. The returned channel is closed once the
+// goroutine exits, and is closed immediately if keepalive is disabled.
+func (c *Checker) startKeepalive(ctx context.Context) (done <-chan struct{}) {
+	doneCh := make(chan struct{})
+	if len(c.keepaliveAddrs) == 0 {
+		close(doneCh)
+		return doneCh
+	}
+	ticker := time.NewTicker(c.keepalivePeriod)
+	go func() {
+		defer close(doneCh)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				c.keepalive(ctx)
+			}
+		}
+	}()
+	return doneCh
 }
 
 func (c *Checker) keepalive(ctx context.Context) {
