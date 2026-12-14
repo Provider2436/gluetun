@@ -136,6 +136,15 @@ func buildProviders(userSettings settings.DNS, localSubnets []netip.Prefix,
 			if err != nil {
 				panic(err) // this should already had been checked
 			}
+			if *userSettings.IPv6 {
+				// The upstream dialers pick an address at random among the
+				// IPv4 and IPv6 ones, so remove the IPv4 addresses to use only
+				// IPv6, which is required for IPv6-only VPN tunnels where IPv4
+				// connections hang until they time out.
+				providers[i].DoT.IPv4 = nil
+				providers[i].DoH.IPv4 = nil
+				providers[i].Plain.IPv4 = nil
+			}
 		}
 		return providers
 	}
