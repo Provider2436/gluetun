@@ -1,0 +1,106 @@
+name: Fork image
+on:
+  push:
+    branches:
+      - master
+    tags:
+      - "v*"
+    paths:
+      - .github/workflows/fork-image.yml
+      - cmd/**
+      - internal/**
+      - pkg/**
+      - .dockerignore
+      - .golangci.yml
+      - Dockerfile
+      - go.mod
+      - go.sum
+  workflow_dispatch:
+    inputs:
+      platforms:
+        description: Comma separated platforms to build
+        required: false
+        default: linux/amd64,linux/arm64
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Optional: set a repository variable ALPINE_MIRROR to use an Alpine mirror
+  ALPINE_MIRROR: ${{ vars.ALPINE_MIRROR }}
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v4
+
+      - name: Run tests
+        uses: docker/build-push-action@v7
+        with:
+          target: test
+          build-args: ALPINE_MIRROR=${{ env.ALPINE_MIRROR }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Run linter
+        uses: docker/build-push-action@v7
+        with:
+          target: lint
+          build-args: ALPINE_MIRROR=${{ env.ALPINE_MIRROR }}
+          cache-from: type=gha
+
+  publish:
+    needs: [verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Extract Docker metadata
+        id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          flavor: |
+            latest=false
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == format('refs/heads/{0}', github.event.repository.default_branch) }}
+            type=semver,pattern=v{{major}}.{{minor}}.{{patch}}
+            type=semver,pattern=v{{major}}.{{minor}}
+            type=sha,prefix=sha-
+            type=ref,event=branch,enable=${{ github.event_name == 'workflow_dispatch' }}
+
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
+
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Short commit
+        id: shortcommit
+        run: echo "value=$(echo ${{ github.sha }} | cut -c1-7)" >> "$GITHUB_OUTPUT"
+
+      - name: Build and push image
+        uses: docker/build-push-action@v7
+        with:
+          platforms: ${{ inputs.platforms || 'linux/amd64,linux/arm64' }}
+          labels: ${{ steps.meta.outputs.labels }}
+          tags: ${{ steps.meta.outputs.tags }}
+          build-args: |
+            ALPINE_MIRROR=${{ env.ALPINE_MIRROR }}
+            CREATED=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.created'] }}
+            COMMIT=${{ steps.shortcommit.outputs.value }}
+            VERSION=${{ fromJSON(steps.meta.outputs.json).labels['org.opencontainers.image.version'] }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          push: true
