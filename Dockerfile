@@ -4,6 +4,9 @@ ARG GO_VERSION=1.27
 ARG XCPUTRANSLATE_VERSION=v0.9.0
 ARG GOLANGCI_LINT_VERSION=v2.14.0
 ARG MOCKGEN_VERSION=v0.6.0
+# ALPINE_MIRROR optionally replaces https://dl-cdn.alpinelinux.org/alpine
+# for apk, for example https://ftp.udx.icscoe.jp/Linux/alpine
+ARG ALPINE_MIRROR=
 
 FROM --platform=${BUILDPLATFORM} ghcr.io/qdm12/xcputranslate:${XCPUTRANSLATE_VERSION} AS xcputranslate
 FROM --platform=${BUILDPLATFORM} ghcr.io/qdm12/binpot:golangci-lint-${GOLANGCI_LINT_VERSION} AS golangci-lint
@@ -11,6 +14,10 @@ FROM --platform=${BUILDPLATFORM} ghcr.io/qdm12/binpot:mockgen-${MOCKGEN_VERSION}
 
 FROM --platform=${BUILDPLATFORM} golang:${GO_VERSION}-alpine${GO_ALPINE_VERSION} AS base
 COPY --from=xcputranslate /xcputranslate /usr/local/bin/xcputranslate
+ARG ALPINE_MIRROR
+RUN if [ -n "${ALPINE_MIRROR}" ]; then \
+    sed -E -i "s;https?://dl-cdn.alpinelinux.org/alpine;${ALPINE_MIRROR};g" /etc/apk/repositories; \
+    fi
 # Note: findutils needed to have xargs support `-d` flag for mocks stage.
 RUN apk --update add git g++ findutils iptables
 ENV CGO_ENABLED=0
@@ -215,6 +222,8 @@ ENV VPN_SERVICE_PROVIDER=pia \
     HEALTH_ICMP_TARGET_IPS=1.1.1.1,8.8.8.8 \
     HEALTH_SMALL_CHECK_TYPE=icmp \
     HEALTH_RESTART_VPN=on \
+    HEALTH_KEEPALIVE_ADDRESSES= \
+    HEALTH_KEEPALIVE_PERIOD=5s \
     # Metrics
     METRICS_TYPE=noop \
     METRICS_PROMETHEUS_LISTENING_ADDRESS=":9090" \
@@ -292,8 +301,12 @@ ENTRYPOINT ["/gluetun-entrypoint"]
 EXPOSE 8000/tcp 8888/tcp 8388/tcp 8388/udp 1080/tcp 1080/udp
 HEALTHCHECK --interval=5s --timeout=5s --start-period=10s --retries=3 CMD /gluetun-entrypoint healthcheck
 ARG TARGETPLATFORM
+ARG ALPINE_MIRROR
+RUN if [ -n "${ALPINE_MIRROR}" ]; then \
+    sed -E -i "s;https?://dl-cdn.alpinelinux.org/alpine;${ALPINE_MIRROR};g" /etc/apk/repositories; \
+    fi
 RUN apk add --no-cache --update -l wget && \
-    apk add --no-cache --update -X "https://dl-cdn.alpinelinux.org/alpine/v3.17/main" openvpn\~2.5 && \
+    apk add --no-cache --update -X "${ALPINE_MIRROR:-https://dl-cdn.alpinelinux.org/alpine}/v3.17/main" openvpn\~2.5 && \
     mv /usr/sbin/openvpn /usr/sbin/openvpn2.5 && \
     apk del openvpn && \
     apk add --no-cache --update openvpn ca-certificates iptables iptables-legacy tzdata && \

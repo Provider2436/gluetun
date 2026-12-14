@@ -427,12 +427,18 @@ func _main(ctx context.Context, buildInfo models.BuildInformation,
 		"HTTP health server", goroutine.OptionTimeout(defaultShutdownTimeout),
 	)
 	go healthcheckServer.Run(healthServerCtx, healthServerDone)
-	healthChecker := healthcheck.NewChecker(healthLogger)
+	healthChecker := healthcheck.NewChecker(healthLogger, *allSettings.DNS.IPv6)
+	healthChecker.SetKeepalive(allSettings.Health.KeepaliveAddresses, *allSettings.Health.KeepalivePeriod)
 
 	// Note: we use a separate DoH dialer for the VPN servers data updater, separate from the
 	// main DNS local server to make sure no request is blocked by filters.
+	updaterDoHIPVersion := "ipv4"
+	if *allSettings.DNS.IPv6 {
+		updaterDoHIPVersion = "ipv6"
+	}
 	dohDialer, err := doh.New(doh.Settings{
 		UpstreamResolvers: []dnsprovider.Provider{dnsprovider.Cloudflare(), dnsprovider.Google()},
+		IPVersion:         updaterDoHIPVersion,
 	})
 	if err != nil {
 		return fmt.Errorf("creating updater DoH dialer: %w", err)

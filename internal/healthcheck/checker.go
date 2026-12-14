@@ -26,12 +26,17 @@ type Checker struct {
 
 	icmpNotPermitted *bool
 
+	keepaliveAddrs  []string
+	keepalivePeriod time.Duration
+
 	// Internal periodic service signals
 	stop context.CancelFunc
 	done <-chan struct{}
 }
 
-func NewChecker(logger Logger) *Checker {
+// NewChecker creates a new health [Checker]. If dnsIPv6 is true,
+// the DNS small check queries IPv6 DNS servers instead of IPv4 ones.
+func NewChecker(logger Logger, dnsIPv6 bool) *Checker {
 	return &Checker{
 		dialer: &net.Dialer{
 			Resolver: &net.Resolver{
@@ -39,7 +44,7 @@ func NewChecker(logger Logger) *Checker {
 			},
 		},
 		echoer:    icmp.NewEchoer(logger),
-		dnsClient: dns.New(),
+		dnsClient: dns.New(dnsIPv6),
 		logger:    logger,
 	}
 }
@@ -57,6 +62,16 @@ func (c *Checker) SetConfig(tlsDialAddrs []string, icmpTargets []netip.Addr,
 	c.icmpTargetIPs = icmpTargets
 	c.smallCheckType = smallCheckType
 	c.startupOnFail = startupOnFail
+}
+
+// SetKeepalive sets addresses to TCP dial every period while the [Checker]
+// is running, ignoring any error. This is a best effort mechanism to keep
+// connections to neighbor containers alive, and does not affect the health
+// status. It does nothing if addrs is empty.
+// This function must be called before calling [Checker.Start].
+func (c *Checker) SetKeepalive(addrs []string, period time.Duration) {
+	c.keepaliveAddrs = addrs
+	c.keepalivePeriod = period
 }
 
 // Start starts the [Checker] which behaves differently according to its
@@ -114,6 +129,12 @@ func (c *Checker) Start(ctx context.Context) (runError <-chan error, err error) 
 	smallCheckTimer := time.NewTimer(smallCheckPeriod)
 	const fullCheckPeriod = 5 * time.Minute
 	fullCheckTimer := time.NewTimer(fullCheckPeriod)
+	var keepaliveTicker *time.Ticker
+	var keepaliveTick <-chan time.Time // nil channel blocks forever if disabled
+	if len(c.keepaliveAddrs) > 0 {
+		keepaliveTicker = time.NewTicker(c.keepalivePeriod)
+		keepaliveTick = keepaliveTicker.C
+	}
 	go func() {
 		defer close(done)
 		close(ready)
@@ -122,7 +143,12 @@ func (c *Checker) Start(ctx context.Context) (runError <-chan error, err error) 
 			case <-ctx.Done():
 				fullCheckTimer.Stop()
 				smallCheckTimer.Stop()
+				if keepaliveTicker != nil {
+					keepaliveTicker.Stop()
+				}
 				return
+			case <-keepaliveTick:
+				c.keepalive(ctx)
 			case <-smallCheckTimer.C:
 				err := c.smallPeriodicCheck(ctx)
 				if err != nil {
@@ -159,6 +185,20 @@ func (c *Checker) Stop() error {
 	c.icmpTargetIPs = nil
 	c.smallCheckType = ""
 	return nil
+}
+
+func (c *Checker) keepalive(ctx context.Context) {
+	const timeout = 2 * time.Second
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	for _, address := range c.keepaliveAddrs {
+		connection, err := c.dialer.DialContext(ctx, "tcp", address)
+		if err != nil {
+			c.logger.Debugf("keepalive dial to %s failed: %s", address, err)
+			continue
+		}
+		_ = connection.Close()
+	}
 }
 
 func (c *Checker) smallPeriodicCheck(ctx context.Context) error {
@@ -221,7 +261,11 @@ func tcpTLSCheck(ctx context.Context, dialer *net.Dialer, targetAddress string) 
 		return err
 	}
 
-	const dialNetwork = "tcp4"
+	// Dial over IPv4 or IPv6: the Go dialer races both address families
+	// (RFC 6555 "Happy Eyeballs"), so this works on IPv4-only, IPv6-only
+	// and dual stack tunnels alike, and an unrouted address family only
+	// delays the dial by the dialer fallback delay (300ms by default).
+	const dialNetwork = "tcp"
 	connection, err := dialer.DialContext(ctx, dialNetwork, address)
 	if err != nil {
 		return fmt.Errorf("dialing: %w", err)

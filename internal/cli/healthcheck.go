@@ -26,9 +26,16 @@ func (c *CLI) HealthCheck(ctx context.Context, reader *reader.Reader, _ Warner) 
 		return err
 	}
 
-	_, port, err := net.SplitHostPort(config.ServerAddress)
+	host, port, err := net.SplitHostPort(config.ServerAddress)
 	if err != nil {
 		return err
+	}
+	switch host {
+	case "", "0.0.0.0":
+		// Listening on all interfaces, query it over IPv4 loopback
+		host = "127.0.0.1"
+	case "::":
+		host = "::1"
 	}
 
 	const timeout = 10 * time.Second
@@ -37,6 +44,6 @@ func (c *CLI) HealthCheck(ctx context.Context, reader *reader.Reader, _ Warner) 
 	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	url := "http://127.0.0.1:" + port
+	url := "http://" + net.JoinHostPort(host, port)
 	return client.Check(ctx, url)
 }

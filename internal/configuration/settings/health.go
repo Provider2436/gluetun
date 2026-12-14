@@ -3,8 +3,10 @@ package settings
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
+	"time"
 
 	"github.com/qdm12/gosettings"
 	"github.com/qdm12/gosettings/reader"
@@ -36,6 +38,14 @@ type Health struct {
 	// RestartVPN indicates whether to restart the VPN connection
 	// when the healthcheck fails.
 	RestartVPN *bool
+	// KeepaliveAddresses are optional host:port addresses to TCP dial
+	// periodically while the VPN is up, ignoring any error. This can be
+	// used to keep connections to neighbor containers alive, for example
+	// caddy:80. It defaults to an empty slice, disabling the feature.
+	KeepaliveAddresses []string
+	// KeepalivePeriod is the period between keepalive dials.
+	// It defaults to 5s and cannot be nil in the internal state.
+	KeepalivePeriod *time.Duration
 }
 
 func (h Health) Validate() (err error) {
@@ -59,16 +69,31 @@ func (h Health) Validate() (err error) {
 		return fmt.Errorf("small check type is not valid: %w", err)
 	}
 
+	for _, address := range h.KeepaliveAddresses {
+		_, _, err = net.SplitHostPort(address)
+		if err != nil {
+			return fmt.Errorf("keepalive address is not valid: %w", err)
+		}
+	}
+
+	const minKeepalivePeriod = time.Second
+	if *h.KeepalivePeriod < minKeepalivePeriod {
+		return fmt.Errorf("keepalive period %s must be at least %s",
+			*h.KeepalivePeriod, minKeepalivePeriod)
+	}
+
 	return nil
 }
 
 func (h *Health) copy() (copied Health) {
 	return Health{
-		ServerAddress:   h.ServerAddress,
-		TargetAddresses: h.TargetAddresses,
-		ICMPTargetIPs:   gosettings.CopySlice(h.ICMPTargetIPs),
-		SmallCheckType:  h.SmallCheckType,
-		RestartVPN:      gosettings.CopyPointer(h.RestartVPN),
+		ServerAddress:      h.ServerAddress,
+		TargetAddresses:    h.TargetAddresses,
+		ICMPTargetIPs:      gosettings.CopySlice(h.ICMPTargetIPs),
+		SmallCheckType:     h.SmallCheckType,
+		RestartVPN:         gosettings.CopyPointer(h.RestartVPN),
+		KeepaliveAddresses: gosettings.CopySlice(h.KeepaliveAddresses),
+		KeepalivePeriod:    gosettings.CopyPointer(h.KeepalivePeriod),
 	}
 }
 
@@ -81,6 +106,8 @@ func (h *Health) OverrideWith(other Health) {
 	h.ICMPTargetIPs = gosettings.OverrideWithSlice(h.ICMPTargetIPs, other.ICMPTargetIPs)
 	h.SmallCheckType = gosettings.OverrideWithComparable(h.SmallCheckType, other.SmallCheckType)
 	h.RestartVPN = gosettings.OverrideWithPointer(h.RestartVPN, other.RestartVPN)
+	h.KeepaliveAddresses = gosettings.OverrideWithSlice(h.KeepaliveAddresses, other.KeepaliveAddresses)
+	h.KeepalivePeriod = gosettings.OverrideWithPointer(h.KeepalivePeriod, other.KeepalivePeriod)
 }
 
 func (h *Health) SetDefaults() {
@@ -92,6 +119,9 @@ func (h *Health) SetDefaults() {
 	})
 	h.SmallCheckType = gosettings.DefaultComparable(h.SmallCheckType, "icmp")
 	h.RestartVPN = gosettings.DefaultPointer(h.RestartVPN, true)
+	h.KeepaliveAddresses = gosettings.DefaultSlice(h.KeepaliveAddresses, []string{})
+	const defaultKeepalivePeriod = 5 * time.Second
+	h.KeepalivePeriod = gosettings.DefaultPointer(h.KeepalivePeriod, defaultKeepalivePeriod)
 }
 
 func (h Health) String() string {
@@ -120,6 +150,12 @@ func (h Health) toLinesNode() (node *gotree.Node) {
 		node.Appendf("Small health check type: Plain DNS lookup over UDP")
 	}
 	node.Appendf("Restart VPN on healthcheck failure: %s", gosettings.BoolToYesNo(h.RestartVPN))
+	if len(h.KeepaliveAddresses) > 0 {
+		keepaliveNode := node.Appendf("Keepalive dials every %s:", *h.KeepalivePeriod)
+		for _, address := range h.KeepaliveAddresses {
+			keepaliveNode.Append(address)
+		}
+	}
 	return node
 }
 
@@ -133,6 +169,11 @@ func (h *Health) Read(r *reader.Reader) (err error) {
 	}
 	h.SmallCheckType = r.String("HEALTH_SMALL_CHECK_TYPE")
 	h.RestartVPN, err = r.BoolPtr("HEALTH_RESTART_VPN")
+	if err != nil {
+		return err
+	}
+	h.KeepaliveAddresses = r.CSV("HEALTH_KEEPALIVE_ADDRESSES")
+	h.KeepalivePeriod, err = r.DurationPtr("HEALTH_KEEPALIVE_PERIOD")
 	if err != nil {
 		return err
 	}

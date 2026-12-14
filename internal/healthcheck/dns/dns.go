@@ -18,17 +18,29 @@ type Client struct {
 	dnsIPIndex  int
 }
 
-func New() *Client {
+// New creates a new plaintext UDP DNS client. If ipv6 is true,
+// the IPv6 addresses of the DNS providers are used instead
+// of their IPv4 addresses.
+func New(ipv6 bool) *Client {
+	providers := []provider.Provider{
+		provider.Cloudflare(),
+		provider.Google(),
+		provider.Quad9(),
+		provider.OpenDNS(),
+		provider.LibreDNS(),
+		provider.Quadrant(),
+		provider.CiraProtected(),
+	}
+	addrPorts := make([][]netip.AddrPort, 0, len(providers))
+	for _, p := range providers {
+		if ipv6 {
+			addrPorts = append(addrPorts, p.Plain.IPv6)
+		} else {
+			addrPorts = append(addrPorts, p.Plain.IPv4)
+		}
+	}
 	return &Client{
-		serverAddrs: concatAddrPorts([][]netip.AddrPort{
-			provider.Cloudflare().Plain.IPv4,
-			provider.Google().Plain.IPv4,
-			provider.Quad9().Plain.IPv4,
-			provider.OpenDNS().Plain.IPv4,
-			provider.LibreDNS().Plain.IPv4,
-			provider.Quadrant().Plain.IPv4,
-			provider.CiraProtected().Plain.IPv4,
-		}),
+		serverAddrs: concatAddrPorts(addrPorts),
 	}
 }
 
